@@ -1,6 +1,6 @@
 {
   "name": "@let-them-talk/proto",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Canonical Protobuf v2.0 wire specification, runtime settings schema, and gRPC loader for Let Them Talk",
   "type": "module",
   "license": "MIT",
