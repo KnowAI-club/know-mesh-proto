@@ -278,6 +278,34 @@ export interface MeshAuditEvent {
   json_meta: string;
 }
 
+export interface NodeOutputEntry {
+  node_id: string;
+  plugin_id: string;
+  pillar: CapabilityPillarName;
+  outcome: OutcomeCodeName;
+  artifact?: ArtifactRef;
+}
+
+export interface AwaitTaskGraphResponse {
+  graph_id: string;
+  completed: boolean;
+  status: string;
+  outputs: NodeOutputEntry[];
+}
+
+export interface ApprovalTicketView {
+  ticket_id: string;
+  graph_id: string;
+  tool_id: string;
+  caller_plugin_id: string;
+  turn_id: string;
+  reason: string;
+  taint_lineage: string[];
+  created_at_ms: number;
+  resolved: boolean;
+  approved: boolean;
+}
+
 let cachedPackage: any = null;
 
 export function loadPamProto(): any {

@@ -61,6 +61,9 @@ service ControlPlaneService {
   // Submit a multi-pillar TaskGraph or CompoundPrompt for DAG decomposition & routing.
   rpc SubmitTaskGraph(SubmitTaskGraphRequest) returns (SubmitTaskGraphResponse);
 
+  // Wait for a submitted TaskGraph to complete and return all terminal node outputs.
+  rpc AwaitTaskGraph(AwaitTaskGraphRequest) returns (AwaitTaskGraphResponse);
+
   // Back-propagates quality NACKs from consumer agent to producer's Beta posterior.
   rpc ReportArtifactFeedback(ArtifactFeedbackRequest) returns (Ack);
 }
@@ -83,7 +86,9 @@ service MemoryGovernanceService {
   rpc PutMemory(PutMemoryRequest) returns (PutMemoryResponse);
   rpc QueryMemory(QueryMemoryRequest) returns (QueryMemoryResponse);
   rpc LinkMemory(LinkMemoryRequest) returns (Ack);
+  rpc ResolveMemoryConflict(ResolveConflictRequest) returns (MemoryRecord);
   rpc InspectRoutes(InspectRoutesRequest) returns (InspectRoutesResponse);
+  rpc ListApprovalTickets(ListTicketsRequest) returns (ListTicketsResponse);
   rpc GrantStepUpApproval(StepUpApprovalDecision) returns (Ack);
   rpc WatchMeshEvents(WatchFilter) returns (stream MeshAuditEvent);
 }
@@ -483,4 +488,52 @@ message MeshAuditEvent {
 message Ack {
   bool   ok      = 1;
   string message = 2;
+}
+
+message NodeOutputEntry {
+  string           node_id   = 1;
+  string           plugin_id = 2;
+  CapabilityPillar pillar    = 3;
+  OutcomeCode      outcome   = 4;
+  ArtifactRef      artifact  = 5;
+}
+
+message AwaitTaskGraphRequest {
+  string graph_id   = 1;
+  uint32 timeout_ms = 2;
+}
+
+message AwaitTaskGraphResponse {
+  string                   graph_id  = 1;
+  bool                     completed = 2;
+  string                   status    = 3; // RUNNING | COMPLETED | FAILED | NOT_FOUND
+  repeated NodeOutputEntry outputs   = 4;
+}
+
+message ResolveConflictRequest {
+  string plugin_id         = 1;
+  string winning_memory_id = 2;
+  string losing_memory_id  = 3;
+  string resolution_note   = 4;
+}
+
+message ApprovalTicketView {
+  string          ticket_id        = 1;
+  string          graph_id         = 2;
+  string          tool_id          = 3;
+  string          caller_plugin_id = 4;
+  string          turn_id          = 5;
+  string          reason           = 6;
+  repeated string taint_lineage    = 7;
+  int64           created_at_ms    = 8;
+  bool            resolved         = 9;
+  bool            approved         = 10;
+}
+
+message ListTicketsRequest {
+  bool include_resolved = 1;
+}
+
+message ListTicketsResponse {
+  repeated ApprovalTicketView tickets = 1;
 }
