@@ -90,6 +90,9 @@ service MemoryGovernanceService {
   rpc InspectRoutes(InspectRoutesRequest) returns (InspectRoutesResponse);
   rpc ListApprovalTickets(ListTicketsRequest) returns (ListTicketsResponse);
   rpc GrantStepUpApproval(StepUpApprovalDecision) returns (Ack);
+  rpc GetRuntimeSettings(GetSettingsRequest) returns (RuntimeSettingsPayload);
+  rpc UpdateRuntimeSettings(UpdateSettingsRequest) returns (RuntimeSettingsPayload);
+  rpc ResetRuntimeSettings(ResetSettingsRequest) returns (RuntimeSettingsPayload);
   rpc WatchMeshEvents(WatchFilter) returns (stream MeshAuditEvent);
 }
 
@@ -536,4 +539,23 @@ message ListTicketsRequest {
 
 message ListTicketsResponse {
   repeated ApprovalTicketView tickets = 1;
+}
+
+message GetSettingsRequest {}
+
+message UpdateSettingsRequest {
+  string actor         = 1;
+  string settings_json = 2;
+  bool   merge         = 3;
+}
+
+message ResetSettingsRequest {
+  string actor = 1;
+}
+
+message RuntimeSettingsPayload {
+  uint64 revision      = 1;
+  int64  updated_at_ms = 2;
+  string updated_by    = 3;
+  string settings_json = 4;
 }

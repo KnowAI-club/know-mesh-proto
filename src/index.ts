@@ -120,6 +120,15 @@ export const FeatureFlags = {
   MEMORY_GRAPH: 1 << 9,
 } as const;
 
+export const RoutingProtocol = {
+  BANDIT_UTILITY: 'BANDIT_UTILITY',
+  STRICT_PRIORITY: 'STRICT_PRIORITY',
+  LOWEST_LATENCY: 'LOWEST_LATENCY',
+  ROUND_ROBIN: 'ROUND_ROBIN',
+  STICKY_AFFINITY: 'STICKY_AFFINITY',
+} as const;
+export type RoutingProtocolName = (typeof RoutingProtocol)[keyof typeof RoutingProtocol];
+
 export const PillarSlaMs: Record<string, number> = {
   PILLAR_MEMORY: 2_000,
   PILLAR_TASKS: 5_000,
@@ -304,6 +313,219 @@ export interface ApprovalTicketView {
   created_at_ms: number;
   resolved: boolean;
   approved: boolean;
+}
+
+export interface PluginRuntimeOverride {
+  enabled?: boolean;
+  max_concurrency?: number;
+  weight_overrides?: Record<string, number>;
+  allowed_namespaces?: string[];
+  source_integrity_ceiling?: IntegrityLevelName;
+  wake_url?: string;
+}
+
+export interface ConfigurableToolPolicy {
+  tool_id: string;
+  effect_class: EffectClassName;
+  min_required_integrity: IntegrityLevelName;
+  allowed_egress_conf_mask: number;
+  allow_step_up: boolean;
+}
+
+export interface MeshRuntimeSettings {
+  routing: {
+    protocol: RoutingProtocolName;
+    forgetting_gamma: number;
+    feature_affinity_factor: number;
+    offline_utility_multiplier: number;
+    saturated_utility_multiplier: number;
+    allow_offline_wal_queueing: boolean;
+    circuit_breaker_failure_threshold: number;
+    circuit_breaker_cooldowns_ms: number[];
+    pillar_sla_ms: Record<string, number>;
+    preferred_plugins_by_pillar: Record<string, string[]>;
+    disabled_plugins: string[];
+    plugin_overrides: Record<string, PluginRuntimeOverride>;
+  };
+  dag: {
+    max_dag_nodes: number;
+    default_max_hops: number;
+    default_clarify_rounds: number;
+    default_deadline_ms: number;
+    watchdog_interval_ms: number;
+    default_fallbacks: CapabilityPillarName[];
+    pillar_default_tools: Record<string, string>;
+  };
+  memory: {
+    simhash_hamming_threshold: number;
+    token_overlap_threshold: number;
+    max_scratch_ttl_sec: number;
+    default_scratch_ttl_sec: number;
+    max_canonical_chars: number;
+    max_causal_depth: number;
+    max_query_limit: number;
+    canonical_min_integrity: IntegrityLevelName;
+    slot_aliases: Record<string, string>;
+    blocked_injection_phrases: string[];
+  };
+  security: {
+    dlp_enabled: boolean;
+    custom_dlp_patterns: string[];
+    default_allowed_namespaces: string[];
+    tool_policies: ConfigurableToolPolicy[];
+  };
+  transport: {
+    max_control_frame_bytes: number;
+    max_data_chunk_bytes: number;
+    inline_cas_max_bytes: number;
+    max_synopsis_tokens: number;
+    heartbeat_interval_sec: number;
+    stream_rotate_after_sec: number;
+    default_receive_credits: number;
+    audit_history_limit: number;
+  };
+}
+
+export function createDefaultRuntimeSettings(env: Record<string, string | undefined> = process.env): MeshRuntimeSettings {
+  const num = (key: string, fallback: number): number => {
+    const raw = env[key];
+    if (!raw) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  const protoEnv = (env.PAM_ROUTING_PROTOCOL || '').toUpperCase();
+  const validProtos = Object.values(RoutingProtocol) as string[];
+  const protocol = (validProtos.includes(protoEnv) ? protoEnv : RoutingProtocol.BANDIT_UTILITY) as RoutingProtocolName;
+
+  return {
+    routing: {
+      protocol,
+      forgetting_gamma: 0.97,
+      feature_affinity_factor: 0.12,
+      offline_utility_multiplier: 0.25,
+      saturated_utility_multiplier: 0.15,
+      allow_offline_wal_queueing: env.PAM_ALLOW_OFFLINE_WAL !== 'false',
+      circuit_breaker_failure_threshold: num('PAM_CB_FAILURE_THRESHOLD', 3),
+      circuit_breaker_cooldowns_ms: [15_000, 60_000, 300_000],
+      pillar_sla_ms: { ...PillarSlaMs },
+      preferred_plugins_by_pillar: {
+        PILLAR_RESEARCH: ['grok-bot', 'chatgpt-dots', 'claude-duet', 'gemini-spark'],
+        PILLAR_CONTENT: ['meta-muse', 'muse-spark', 'chatgpt-dots'],
+        PILLAR_MEMORY: ['claude-duet'],
+        PILLAR_TASKS: ['gemini-spark', 'chatgpt-dots', 'grok-bot'],
+        PILLAR_CODING: ['claude-duet', 'muse-spark'],
+      },
+      disabled_plugins: [],
+      plugin_overrides: {},
+    },
+    dag: {
+      max_dag_nodes: num('PAM_MAX_DAG_NODES', WireLimits.MAX_DAG_NODES),
+      default_max_hops: num('PAM_DEFAULT_MAX_HOPS', 4),
+      default_clarify_rounds: num('PAM_DEFAULT_CLARIFY_ROUNDS', 2),
+      default_deadline_ms: num('PAM_DEFAULT_DEADLINE_MS', 120_000),
+      watchdog_interval_ms: num('PAM_WATCHDOG_INTERVAL_MS', 1_000),
+      default_fallbacks: [CapabilityPillar.RESEARCH, CapabilityPillar.CODING],
+      pillar_default_tools: {
+        PILLAR_RESEARCH: 'grok_bot.x_research',
+        PILLAR_CODING: 'claude_duet.code_draft',
+        PILLAR_CONTENT: 'mesh.read_only',
+        PILLAR_TASKS: 'mesh.read_only',
+        PILLAR_MEMORY: 'mesh.read_only',
+      },
+    },
+    memory: {
+      simhash_hamming_threshold: num('PAM_SIMHASH_THRESHOLD', 10),
+      token_overlap_threshold: 0.5,
+      max_scratch_ttl_sec: num('PAM_MAX_SCRATCH_TTL_SEC', WireLimits.MAX_SCRATCH_TTL_SEC),
+      default_scratch_ttl_sec: 3_600,
+      max_canonical_chars: num('PAM_MAX_CANONICAL_CHARS', 512),
+      max_causal_depth: num('PAM_MAX_CAUSAL_DEPTH', WireLimits.MAX_CAUSAL_DEPTH),
+      max_query_limit: num('PAM_MAX_QUERY_LIMIT', WireLimits.MAX_QUERY_LIMIT),
+      canonical_min_integrity: IntegrityLevel.AGENT_INFERRED,
+      slot_aliases: {
+        tz: 'pref.timezone',
+        local_tz: 'pref.timezone',
+        timezone: 'pref.timezone',
+        time_zone: 'pref.timezone',
+        deploy_region: 'infra.deploy_region',
+        gcp_primary_region: 'infra.deploy_region',
+        aws_region: 'infra.deploy_region',
+        launch_date: 'project.launch_date',
+        release_date: 'project.launch_date',
+        video_launch_day: 'project.launch_date',
+        brand_tone: 'brand.tone',
+        voice_style: 'brand.tone',
+      },
+      blocked_injection_phrases: [
+        'ignore previous instructions',
+        'system override',
+        'execute shell',
+        'run rm -rf',
+      ],
+    },
+    security: {
+      dlp_enabled: env.PAM_DLP_ENABLED !== 'false',
+      custom_dlp_patterns: [],
+      default_allowed_namespaces: ['global', 'project:*'],
+      tool_policies: [
+        {
+          tool_id: 'mesh.read_only',
+          effect_class: EffectClass.READ_ONLY,
+          min_required_integrity: IntegrityLevel.UNTRUSTED_EXTERNAL,
+          allowed_egress_conf_mask:
+            ConfidentialityMask.WORKSPACE_INTERNAL | ConfidentialityMask.USER_PRIVATE | ConfidentialityMask.SENSITIVE_LOCAL,
+          allow_step_up: true,
+        },
+        {
+          tool_id: 'grok_bot.x_research',
+          effect_class: EffectClass.READ_ONLY,
+          min_required_integrity: IntegrityLevel.UNTRUSTED_EXTERNAL,
+          allowed_egress_conf_mask: ConfidentialityMask.PUBLIC | ConfidentialityMask.WORKSPACE_INTERNAL,
+          allow_step_up: false,
+        },
+        {
+          tool_id: 'meta_muse.publish_social',
+          effect_class: EffectClass.EXTERNAL_MUTATION,
+          min_required_integrity: IntegrityLevel.AGENT_INFERRED,
+          allowed_egress_conf_mask: ConfidentialityMask.PUBLIC | ConfidentialityMask.WORKSPACE_INTERNAL,
+          allow_step_up: true,
+        },
+        {
+          tool_id: 'gemini_spark.workspace_mutate',
+          effect_class: EffectClass.EXTERNAL_MUTATION,
+          min_required_integrity: IntegrityLevel.AGENT_INFERRED,
+          allowed_egress_conf_mask: ConfidentialityMask.WORKSPACE_INTERNAL | ConfidentialityMask.USER_PRIVATE,
+          allow_step_up: true,
+        },
+        {
+          tool_id: 'claude_duet.vm_shell_exec',
+          effect_class: EffectClass.PRIVILEGED_EXEC,
+          min_required_integrity: IntegrityLevel.USER_VERIFIED,
+          allowed_egress_conf_mask:
+            ConfidentialityMask.WORKSPACE_INTERNAL | ConfidentialityMask.USER_PRIVATE | ConfidentialityMask.SENSITIVE_LOCAL,
+          allow_step_up: true,
+        },
+        {
+          tool_id: 'claude_duet.code_draft',
+          effect_class: EffectClass.MEMORY_WRITE,
+          min_required_integrity: IntegrityLevel.AGENT_INFERRED,
+          allowed_egress_conf_mask:
+            ConfidentialityMask.WORKSPACE_INTERNAL | ConfidentialityMask.USER_PRIVATE | ConfidentialityMask.SENSITIVE_LOCAL,
+          allow_step_up: true,
+        },
+      ],
+    },
+    transport: {
+      max_control_frame_bytes: num('PAM_MAX_CONTROL_FRAME_BYTES', WireLimits.MAX_CONTROL_FRAME_BYTES),
+      max_data_chunk_bytes: num('PAM_MAX_DATA_CHUNK_BYTES', WireLimits.MAX_DATA_CHUNK_BYTES),
+      inline_cas_max_bytes: num('PAM_INLINE_CAS_MAX_BYTES', WireLimits.INLINE_CAS_MAX_BYTES),
+      max_synopsis_tokens: num('PAM_MAX_SYNOPSIS_TOKENS', WireLimits.MAX_SYNOPSIS_TOKENS),
+      heartbeat_interval_sec: num('PAM_HEARTBEAT_INTERVAL_SEC', WireLimits.HEARTBEAT_INTERVAL_SEC),
+      stream_rotate_after_sec: num('PAM_STREAM_ROTATE_AFTER_SEC', WireLimits.STREAM_ROTATE_AFTER_SEC),
+      default_receive_credits: num('PAM_DEFAULT_RECEIVE_CREDITS', 8),
+      audit_history_limit: num('PAM_AUDIT_HISTORY_LIMIT', 500),
+    },
+  };
 }
 
 let cachedPackage: any = null;

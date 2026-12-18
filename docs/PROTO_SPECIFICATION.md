@@ -52,7 +52,10 @@
 | `InspectRoutes` | Unary | `InspectRoutesRequest` | `InspectRoutesResponse` | Dry-runs the Bandit Utility Router for `(pillar, req_features, opt_features)` and returns live candidate scores (`utility_score`, `beta_quality_mean`, `estimated_wait_ms`, `circuit_open`, `online`, `inflight`). |
 | `ListApprovalTickets` | Unary | `ListTicketsRequest` | `ListTicketsResponse` | Returns SQLite-persisted Ed25519 DIFC step-up approval tickets (including full `taint_lineage[]`) across restarts. |
 | `GrantStepUpApproval` | Unary | `StepUpApprovalDecision` | `Ack` | Verifies an Ed25519 user signature over a pending `ticket_id` (submitted via mobile UI or remote CLI) and immediately resumes the paused high-effect task graph. |
-| `WatchMeshEvents` | Server Stream | `WatchFilter` | `stream MeshAuditEvent` | Live server-streaming audit feed emitting categorized events (`TRANSPORT`, `ROUTER`, `DAG`, `MEMORY`, `DIFC`, `APPROVAL`) to power `pam watch` and the 24/7 Mission Control dashboard. |
+| `GetRuntimeSettings` | Unary | `GetSettingsRequest` | `RuntimeSettingsPayload` | Returns the current SQLite-persisted `MeshRuntimeSettings` JSON, monotonic `revision`, `updated_at_ms`, and `updated_by`. |
+| `UpdateRuntimeSettings` | Unary | `UpdateSettingsRequest` | `RuntimeSettingsPayload` | Validates, merges (`merge = true`) or replaces `MeshRuntimeSettings` in SQLite, and hot-reloads the Routing Protocol, Router, Memory, DIFC Security, DAG, and Transport subsystems with zero restart. |
+| `ResetRuntimeSettings` | Unary | `ResetSettingsRequest` | `RuntimeSettingsPayload` | Resets `MeshRuntimeSettings` back to environment/default values and hot-reloads all subsystems. |
+| `WatchMeshEvents` | Server Stream | `WatchFilter` | `stream MeshAuditEvent` | Live server-streaming audit feed emitting categorized events (`TRANSPORT`, `ROUTER`, `DAG`, `MEMORY`, `DIFC`, `APPROVAL`, `SETTINGS`) to power `pam watch` and the 24/7 Mission Control dashboard. |
 
 ---
 
