@@ -1,0 +1,14 @@
+{
+  "name": "@know-mesh/proto",
+  "version": "1.0.0",
+  "description": "Canonical Protobuf v2.0 wire specification and runtime gRPC loader for Know-Mesh",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1"
+  }
+}

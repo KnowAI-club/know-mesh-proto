@@ -1,0 +1,486 @@
+syntax = "proto3";
+
+package pam.v1;
+
+// ============================================================================
+// ENUMS (Canonical Architecture v2.0 Constants)
+// ============================================================================
+
+enum CapabilityPillar {
+  PILLAR_UNSPECIFIED = 0;
+  PILLAR_RESEARCH    = 1;
+  PILLAR_CONTENT     = 2;
+  PILLAR_MEMORY      = 3;
+  PILLAR_TASKS       = 4;
+  PILLAR_CODING      = 5;
+}
+
+enum MemoryTier {
+  TIER_UNSPECIFIED = 0;
+  TIER_SCRATCH     = 1; // Task-scoped TTL <= 24h; excluded from FTS5
+  TIER_EPISODIC    = 2; // Append-only session/observation log; recency FTS5
+  TIER_CANONICAL   = 3; // Versioned EAV facts; slot CAS + SimHash conflict gate
+}
+
+enum IntegrityLevel {
+  INTEGRITY_UNTRUSTED_EXTERNAL = 0; // Live web, X posts, inbound emails/webhooks
+  INTEGRITY_AGENT_INFERRED     = 1; // Derived by agent from clean context
+  INTEGRITY_TRUSTED_CONNECTOR  = 2; // Deterministic workspace/system telemetry
+  INTEGRITY_USER_VERIFIED      = 3; // Direct human prompt or Ed25519 approval signature
+}
+
+enum EffectClass {
+  // SERVER-OWNED ONLY: never accepted as authoritative from client payloads.
+  EFFECT_UNSPECIFIED       = 0;
+  EFFECT_READ_ONLY         = 1;
+  EFFECT_MEMORY_WRITE      = 2;
+  EFFECT_EXTERNAL_MUTATION = 3; // Publish post, send email, mutate sheet/calendar, git push
+  EFFECT_PRIVILEGED_EXEC   = 4; // Local/VM shell execution, credential/config change
+}
+
+enum OutcomeCode {
+  OUTCOME_UNSPECIFIED        = 0;
+  OUTCOME_SUCCEEDED          = 1; // r = 1.0 (subject to downstream NACK check)
+  OUTCOME_PARTIAL            = 2; // r = 0.5
+  OUTCOME_REFUSED_CAPABILITY = 3; // r = 0.0 -> penalizes Beta posterior & trips circuit breaker
+  OUTCOME_RATE_LIMITED       = 4; // r = 0.0 -> immediate cooldown circuit open
+  OUTCOME_SCHEMA_INVALID     = 5; // r = 0.0 -> server-detected contract failure
+  OUTCOME_DEADLINE_EXCEEDED  = 6; // r = 0.0 -> updates latency EWMA + penalty
+}
+
+// ============================================================================
+// 1. CONTROL PLANE SERVICE (Strictly <= 64 KiB per frame; zero raw blobs)
+// ============================================================================
+service ControlPlaneService {
+  // Atomically fences zombie connections by incrementing lease_epoch in SQLite.
+  rpc Handshake(HandshakeRequest) returns (HandshakeResponse);
+
+  // Full-duplex persistent HTTP/2 control & event spine (TCP/mTLS or UDS).
+  rpc OpenControlStream(stream PluginControlFrame) returns (stream ServerControlFrame);
+
+  // Submit a multi-pillar TaskGraph or CompoundPrompt for DAG decomposition & routing.
+  rpc SubmitTaskGraph(SubmitTaskGraphRequest) returns (SubmitTaskGraphResponse);
+
+  // Back-propagates quality NACKs from consumer agent to producer's Beta posterior.
+  rpc ReportArtifactFeedback(ArtifactFeedbackRequest) returns (Ack);
+}
+
+// ============================================================================
+// 2. ARTIFACT CAS DATA PLANE (Independent HTTP/2 streams; 64 KiB chunks)
+// ============================================================================
+service ArtifactCasService {
+  // Client-streaming upload with SHA-256 verification (for remote/multi-container 24/7 clouds).
+  rpc UploadArtifact(stream ArtifactChunk) returns (ArtifactRef);
+
+  // Server-streaming range download (bypassed via local CAS FS when co-located).
+  rpc DownloadArtifact(DownloadArtifactRequest) returns (stream ArtifactChunk);
+}
+
+// ============================================================================
+// 3. BUILT-IN SHARED MEMORY & ZERO-TRUST GOVERNANCE SERVICE
+// ============================================================================
+service MemoryGovernanceService {
+  rpc PutMemory(PutMemoryRequest) returns (PutMemoryResponse);
+  rpc QueryMemory(QueryMemoryRequest) returns (QueryMemoryResponse);
+  rpc LinkMemory(LinkMemoryRequest) returns (Ack);
+  rpc InspectRoutes(InspectRoutesRequest) returns (InspectRoutesResponse);
+  rpc GrantStepUpApproval(StepUpApprovalDecision) returns (Ack);
+  rpc WatchMeshEvents(WatchFilter) returns (stream MeshAuditEvent);
+}
+
+// ============================================================================
+// HANDSHAKE & PLUGIN CAPABILITY REGISTRATION
+// ============================================================================
+
+message HandshakeRequest {
+  string plugin_id                        = 1;
+  string instance_nonce                   = 2;
+  uint32 protocol_version                 = 3; // Must equal 1
+  string auth_token                       = 4;
+  uint64 last_acked_seq_no                = 5;
+  bool   supports_local_cas               = 6; // False for remote multi-container cloud plugins
+  bool   supports_yield                   = 7; // True if plugin releases slot on TaskYield
+  uint32 max_concurrency                  = 8; // Worker slot capacity C_a
+  IntegrityLevel source_integrity_ceiling = 9;
+  repeated PillarRegistration pillars     = 10;
+  repeated string allowed_namespaces      = 11; // e.g., ["global", "project:*"]
+}
+
+message PillarRegistration {
+  CapabilityPillar pillar         = 1;
+  uint64 supported_features_mask  = 2;
+  double prior_weight             = 3; // Seeds Beta(4*w, 4*(1-w))
+  EffectClass max_sink_effect     = 4; // Clamped against server-owned policy
+  uint32 allowed_egress_conf_mask = 5; // Bitmask of Confidentiality flags allowed to egress
+}
+
+message HandshakeResponse {
+  string session_id               = 1;
+  uint64 lease_epoch              = 2; // Monotonic zombie-stream fencing token
+  uint64 server_last_acked_seq_no = 3;
+  string local_cas_dir            = 4; // Populated iff supports_local_cas == true
+  uint32 heartbeat_interval_sec   = 5; // Default: 25s (resets L7 idle + ping strikes)
+  uint32 rotate_stream_after_sec  = 6; // Default: 900s (15m graceful rotation)
+  string public_approval_key_pem  = 7; // Ed25519 public key for audit verification
+}
+
+// ============================================================================
+// CONTENT-ADDRESSED ARTIFACT POINTERS & CONTEXT PROJECTIONS
+// ============================================================================
+
+message ArtifactRef {
+  string sha256_hex     = 1; // 64-char lowercase hex SHA-256
+  string mime_type      = 2;
+  uint64 size_bytes     = 3;
+  uint32 token_estimate = 4;
+  string synopsis       = 5; // Mandatory <= 200-token summary
+  bytes  inline_small   = 6; // Populated ONLY when size_bytes <= 2048
+}
+
+message ContextSlice {
+  ArtifactRef artifact = 1;
+  string selector      = 2; // Optional JSONPath ("$.items[0]") or line range ("L1-L40")
+  string role          = 3;
+}
+
+message ArtifactChunk {
+  string sha256_hex = 1; // Expected digest (optional on stream; verified on EOF)
+  string mime_type  = 2;
+  string synopsis   = 3; // Sent on chunk 0
+  uint64 offset     = 4;
+  bytes  data       = 5; // Strictly <= 65536 bytes per chunk
+}
+
+message DownloadArtifactRequest {
+  string sha256_hex = 1;
+  uint64 offset     = 2;
+  string selector   = 3; // Optional server-side slice projection
+}
+
+// ============================================================================
+// FULL-DUPLEX CONTROL STREAM ENVELOPES (<= 64 KiB)
+// ============================================================================
+
+message CallFrameTuple {
+  string plugin_id          = 1;
+  CapabilityPillar pillar   = 2;
+  string intent_fingerprint = 3; // 16-char hex hash of normalized instruction+inputs
+}
+
+message PluginControlFrame {
+  string plugin_id   = 1;
+  uint64 lease_epoch = 2; // Fenced at server; mismatch => FAILED_PRECONDITION
+  oneof frame {
+    DataHeartbeat heartbeat = 3;
+    CursorAck     ack       = 4;
+    TaskYield     yield     = 5;
+    TaskComplete  complete  = 6;
+    TaskProgress  progress  = 7;
+  }
+}
+
+message ServerControlFrame {
+  uint64 lease_epoch = 1;
+  oneof frame {
+    DataHeartbeat     heartbeat = 2;
+    CursorAck         ack       = 3;
+    TaskDispatch      dispatch  = 4;
+    TaskResume        resume    = 5;
+    TaskCancel        cancel    = 6;
+    StreamRotateDrain rotate    = 7;
+    ErrorNotice       error     = 8;
+  }
+}
+
+message DataHeartbeat {
+  uint64 tick         = 1;
+  uint64 acked_seq_no = 2;
+  uint32 active_slots = 3;
+}
+
+message CursorAck {
+  uint64 acked_seq_no    = 1;
+  uint32 receive_credits = 2;
+}
+
+message StreamRotateDrain {
+  uint64 drain_after_seq_no = 1;
+  uint32 grace_ms           = 2;
+}
+
+message ErrorNotice {
+  string code       = 1;
+  string message    = 2;
+  string attempt_id = 3;
+}
+
+message TaskDispatch {
+  uint64 seq_no                      = 1;
+  string graph_id                    = 2;
+  string node_id                     = 3;
+  string attempt_id                  = 4;
+  string turn_id                     = 5; // Binds DIFC taint tracking context
+  CapabilityPillar pillar            = 6;
+  string instruction                 = 7;
+  string namespace                   = 8;
+  repeated ContextSlice inputs       = 9;
+  repeated MemoryRecord memories     = 10; // Pre-filtered min_integrity >= AGENT_INFERRED
+  repeated CallFrameTuple call_stack = 11;
+  IntegrityLevel inherited_integrity = 12;
+  uint32 inherited_conf_mask         = 13;
+  uint32 remaining_hops              = 14;
+  uint32 remaining_clarify_rounds    = 15;
+  int64  deadline_unix_ms            = 16;
+  string target_tool_id              = 17; // Server-owned EffectClass lookup key
+}
+
+message TaskYield {
+  uint64 seq_no                  = 1;
+  string attempt_id              = 2;
+  ArtifactRef continuation_state = 3;
+  bool slot_released             = 4;
+  oneof yield_reason {
+    ClarificationQuery clarify   = 5;
+    TaskGraph subgraph           = 6;
+  }
+}
+
+message ClarificationQuery {
+  string target_node_id          = 1; // Parent/caller node or explicit target plugin
+  string target_plugin_id        = 2;
+  CapabilityPillar target_pillar = 3;
+  string question                = 4;
+}
+
+message TaskResume {
+  uint64 seq_no                         = 1;
+  string attempt_id                     = 2;
+  ArtifactRef continuation_state        = 3;
+  repeated ContextSlice resolved_inputs = 4;
+  uint32 remaining_clarify_rounds       = 5;
+  int64  deadline_unix_ms               = 6;
+}
+
+message TaskProgress {
+  string attempt_id = 1;
+  string stage      = 2;
+  string detail     = 3;
+}
+
+message TaskComplete {
+  uint64 seq_no       = 1;
+  string attempt_id   = 2;
+  OutcomeCode outcome = 3;
+  ArtifactRef output  = 4;
+  uint32 compute_ms   = 5;
+  string detail       = 6;
+}
+
+message TaskCancel {
+  string attempt_id = 1;
+  string reason     = 2;
+}
+
+// ============================================================================
+// PILLAR-TYPED TASK DAG SUBMISSION & QUALITY FEEDBACK
+// ============================================================================
+
+message TaskNode {
+  string node_id                     = 1;
+  CapabilityPillar pillar            = 2; // Strictly ONE pillar per node
+  uint64 req_features                = 3;
+  uint64 opt_features                = 4;
+  string explicit_plugin_id          = 5; // Optional direct @plugin override
+  string instruction                 = 6;
+  string target_tool_id              = 7; // Server-authoritative EffectClass lookup
+  repeated ContextSlice static_inputs = 8;
+  repeated CapabilityPillar fallbacks = 9;
+}
+
+message DependencyEdge {
+  string from_node = 1;
+  string to_node   = 2;
+  string role      = 3;
+  string selector  = 4;
+}
+
+message TaskGraph {
+  string graph_id               = 1;
+  repeated TaskNode nodes       = 2; // Validated DAG (|V| <= 8)
+  repeated DependencyEdge edges = 3;
+  int64  deadline_unix_ms       = 4;
+  uint32 max_hops               = 5;
+  string namespace              = 6;
+}
+
+message CompoundPrompt {
+  uint32 pillars_mask          = 1; // Bitmask of requested CapabilityPillars
+  string prompt                = 2;
+  string namespace             = 3;
+  repeated ContextSlice inputs = 4;
+  int64  deadline_unix_ms      = 5;
+}
+
+message SubmitTaskGraphRequest {
+  string caller_plugin_id      = 1;
+  string caller_turn_id        = 2;
+  string step_up_ticket_id     = 3; // Optional pre-approved ticket ID
+  bytes  step_up_signature     = 4; // Ed25519 signature over ticket payload
+  oneof work {
+    TaskGraph graph            = 5;
+    CompoundPrompt compound    = 6;
+  }
+}
+
+message SubmitTaskGraphResponse {
+  string graph_id                     = 1;
+  repeated string unsatisfied_pillars = 2;
+  string approval_ticket_id           = 3; // Populated when DIFC blocks tainted mutation
+  string approval_reason              = 4;
+  repeated string planned_nodes       = 5; // Node IDs + routed plugin_ids
+}
+
+message ArtifactFeedbackRequest {
+  string sha256_hex          = 1;
+  string producer_attempt_id = 2;
+  string reporter_plugin_id  = 3;
+  bool   accepted            = 4;
+  string reason              = 5;
+}
+
+// ============================================================================
+// BUILT-IN 3-TIER SHARED MEMORY & GOVERNANCE MESSAGES
+// ============================================================================
+
+message CanonicalKey {
+  string namespace      = 1;
+  string entity_id      = 2;
+  string attribute_slot = 3;
+}
+
+message Provenance {
+  string author_plugin              = 1;
+  string turn_id                    = 2;
+  IntegrityLevel integrity          = 3;
+  uint32 conf_mask                  = 4;
+  uint32 causal_depth               = 5;
+  repeated string parent_memory_ids = 6;
+  string source_uri                 = 7;
+}
+
+message MemoryEdge {
+  string from_memory_id = 1;
+  string to_memory_id   = 2;
+  string relation       = 3;
+}
+
+message MemoryRecord {
+  string memory_id           = 1;
+  MemoryTier tier            = 2;
+  string slot_id             = 3; // "<graph_id>:<slot>" for SCRATCH, "<session_id>:<seq>" for EPISODIC
+  CanonicalKey canonical     = 4;
+  string value_text          = 5;
+  string simhash64_hex       = 6; // 16-char lowercase hex 64-bit SimHash
+  uint64 slot_revision       = 7;
+  string status              = 8; // ACTIVE | SUPERSEDED | PROPOSED | CONFLICTED
+  string superseded_by       = 9;
+  Provenance provenance      = 10;
+  repeated MemoryEdge links  = 11;
+  int64 created_at_ms        = 12;
+  int64 expires_at_ms        = 13;
+}
+
+message PutMemoryRequest {
+  string plugin_id                     = 1;
+  string turn_id                       = 2;
+  string idempotency_key               = 3;
+  MemoryTier tier                      = 4;
+  string slot_id                       = 5;
+  CanonicalKey canonical               = 6;
+  string value_text                    = 7;
+  uint64 expected_slot_revision        = 8;
+  IntegrityLevel declared_integrity    = 9;
+  uint32 conf_mask                     = 10;
+  uint32 causal_depth                  = 11;
+  bool   is_background_trigger         = 12;
+  string source_uri                    = 13;
+  int64  ttl_sec                       = 14; // Mandatory & <= 86400 for TIER_SCRATCH
+}
+
+message PutMemoryResponse {
+  MemoryRecord record             = 1;
+  bool deduplicated               = 2;
+  repeated MemoryRecord conflicts = 3;
+  uint32 dlp_redactions           = 4;
+}
+
+message QueryMemoryRequest {
+  string plugin_id              = 1;
+  string turn_id                = 2;
+  string namespace              = 3;
+  string fts_query              = 4;
+  repeated MemoryTier tiers     = 5; // Defaults to [TIER_CANONICAL]
+  string scratch_graph_id       = 6;
+  IntegrityLevel min_integrity  = 7;
+  bool   include_superseded     = 8;
+  uint32 limit                  = 9; // Hard-capped <= 25
+}
+
+message QueryMemoryResponse {
+  repeated MemoryRecord records           = 1;
+  IntegrityLevel resulting_turn_integrity = 2;
+  uint32 resulting_turn_conf_mask         = 3;
+}
+
+message LinkMemoryRequest {
+  string plugin_id      = 1;
+  string from_memory_id = 2;
+  string to_memory_id   = 3;
+  string relation       = 4; // DEPENDS_ON | PART_OF | CONFLICT_WITH | DERIVED_FROM
+}
+
+message InspectRoutesRequest {
+  CapabilityPillar pillar = 1;
+  uint64 req_features     = 2;
+  uint64 opt_features     = 3;
+}
+
+message RouteCandidateScore {
+  string plugin_id         = 1;
+  double utility_score     = 2;
+  double beta_quality_mean = 3;
+  double estimated_wait_ms = 4;
+  bool   circuit_open      = 5;
+  bool   online            = 6;
+  uint32 inflight          = 7;
+  uint32 max_concurrency   = 8;
+}
+
+message InspectRoutesResponse {
+  repeated RouteCandidateScore candidates = 1;
+}
+
+message StepUpApprovalDecision {
+  string ticket_id        = 1;
+  bool   approved         = 2;
+  bytes  ed25519_signature = 3;
+  string note             = 4;
+}
+
+message WatchFilter {
+  string graph_id = 1;
+}
+
+message MeshAuditEvent {
+  int64  ts_ms     = 1;
+  string category  = 2; // TRANSPORT | ROUTER | DAG | MEMORY | DIFC | APPROVAL
+  string plugin_id = 3;
+  string graph_id  = 4;
+  string summary   = 5;
+  string json_meta = 6;
+}
+
+message Ack {
+  bool   ok      = 1;
+  string message = 2;
+}
