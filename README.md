@@ -1,6 +1,6 @@
-# `@know-mesh/proto` (`KnowAI-club/know-mesh-proto`)
+# `@let-them-talk/proto` (`KnowAI-club/let-them-talk-proto`)
 
-Canonical **Architecture v2.0 Protobuf Wire Contract** and zero-`protoc` runtime loader for **Know-Mesh** (`KnowAI-club/know-mesh`).
+Canonical **Architecture v2.0 Protobuf Wire Contract** and zero-`protoc` runtime loader for **Let Them Talk** (`KnowAI-club/let-them-talk`).
 
 ## Included Services
 1. `pam.v1.ControlPlaneService` — Epoch-fenced `Handshake`, full-duplex `OpenControlStream`, Pillar-DAG `SubmitTaskGraph`, and `ReportArtifactFeedback`.

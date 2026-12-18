@@ -332,7 +332,49 @@ export interface ConfigurableToolPolicy {
   allow_step_up: boolean;
 }
 
+export interface MeshBrandingSettings {
+  app_name: string;
+  app_slug: string;
+  cli_name: string;
+  tagline: string;
+  org_name: string;
+  org_url: string;
+  support_email: string;
+  repo_url: string;
+  token_prefix: string;
+}
+
+export function resolveDefaultBranding(
+  env: Record<string, string | undefined> = process.env,
+): MeshBrandingSettings {
+  const cleanSlug = (env.PAM_APP_SLUG || 'let-them-talk')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'let-them-talk';
+  const cleanPrefix = (env.PAM_TOKEN_PREFIX || 'ltt')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '') || 'ltt';
+  return {
+    app_name: (env.PAM_APP_NAME || 'Let Them Talk').trim() || 'Let Them Talk',
+    app_slug: cleanSlug,
+    cli_name: (env.PAM_CLI_NAME || 'ltt').trim().toLowerCase() || 'ltt',
+    tagline:
+      (env.PAM_APP_TAGLINE || 'Your AI agents already work 24/7. Let them talk.').trim() ||
+      'Your AI agents already work 24/7. Let them talk.',
+    org_name: (env.PAM_ORG_NAME || 'KnowAI Club').trim() || 'KnowAI Club',
+    org_url: (env.PAM_ORG_URL || 'https://knowaiclub.com').trim() || 'https://knowaiclub.com',
+    support_email: (env.PAM_SUPPORT_EMAIL || 'plugins@knowaiclub.com').trim() || 'plugins@knowaiclub.com',
+    repo_url:
+      (env.PAM_REPO_URL || 'https://github.com/KnowAI-club/let-them-talk').trim() ||
+      'https://github.com/KnowAI-club/let-them-talk',
+    token_prefix: cleanPrefix,
+  };
+}
+
 export interface MeshRuntimeSettings {
+  branding: MeshBrandingSettings;
   routing: {
     protocol: RoutingProtocolName;
     forgetting_gamma: number;
@@ -398,6 +440,7 @@ export function createDefaultRuntimeSettings(env: Record<string, string | undefi
   const protocol = (validProtos.includes(protoEnv) ? protoEnv : RoutingProtocol.BANDIT_UTILITY) as RoutingProtocolName;
 
   return {
+    branding: resolveDefaultBranding(env),
     routing: {
       protocol,
       forgetting_gamma: 0.97,

@@ -1,7 +1,7 @@
 {
-  "name": "@know-mesh/proto",
+  "name": "@let-them-talk/proto",
   "version": "1.0.0",
-  "description": "Canonical Protobuf v2.0 wire specification and runtime gRPC loader for Know-Mesh",
+  "description": "Canonical Protobuf v2.0 wire specification, runtime settings schema, and gRPC loader for Let Them Talk",
   "type": "module",
   "license": "MIT",
   "exports": {

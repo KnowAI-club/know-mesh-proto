@@ -1,6 +1,6 @@
-# Component Specification: Canonical Protobuf Wire ABI (`@know-mesh/proto`)
+# Component Specification: Canonical Protobuf Wire ABI (`@let-them-talk/proto`)
 
-- **Repository:** `KnowAI-club/know-mesh-proto` (mounted at `packages/proto`)
+- **Repository:** `KnowAI-club/let-them-talk-proto` (mounted at `packages/proto`)
 - **Proto Source:** `proto/pam/v1/mesh.proto` (`package pam.v1`, `syntax = "proto3"`)
 - **Runtime Loader:** `src/index.ts` (`loadPamProto()`)
 - **24/7 Cloud Role:** Single source of truth for every Control Server, Plugin Driver, CLI, and Cloud Ingress Adapter. Zero REST APIs exist anywhere on the spine; all cross-process and cross-container communication uses strictly typed HTTP/2 gRPC frames loaded directly at runtime via `@grpc/proto-loader` (requiring zero `protoc` binary installation on user machines).
